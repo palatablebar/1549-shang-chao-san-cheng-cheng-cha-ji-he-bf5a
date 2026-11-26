@@ -39,6 +39,7 @@ nav button[aria-pressed=true] { background: var(--wash); color: var(--ink); font
 .source-menu summary { color: var(--quiet); cursor: pointer; }
 .source-menu label { display: block; margin: 9px 0 5px; }
 .source-menu input { width: 100%; font-size: 12px; }
+.source-menu textarea { width: 100%; font-size: 12px; font-family: inherit; resize: vertical; }
 .source-menu button { margin-block-start: 8px; }
 .work { min-width: 0; display: flex; flex-direction: column; }
 .receipt .masthead { min-height: 125px; display: flex; align-items: center; justify-content: space-between; gap: 36px; padding: 25px max(20px, 4vw) 20px; }

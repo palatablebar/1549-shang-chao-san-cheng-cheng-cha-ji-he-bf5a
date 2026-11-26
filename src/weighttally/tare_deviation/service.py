@@ -5,7 +5,7 @@ from statistics import median
 from .contracts import MODEL_NAME, Fit, Prediction
 from .baseline import baseline_review
 from .diagnostics import explain_tare_deviation
-from .mad_model import fit_kernel, score_kernel
+from .mad_model import fit_kernel, reference_basis, score_kernel
 
 
 def reference_book(points):
@@ -25,13 +25,13 @@ def fit_model(history, feature_stamp):
     book = reference_book(history)
     if not feature_stamp or len(book)<8:
         raise ValueError('无法为少于八条单据的参考域拟合')
-    parameters, evidence = fit_kernel(book)
+    parameters, basis, evidence = fit_kernel(book)
     centers = tuple(median(column) for column in zip(*(row.values for row in book),strict=True))
     source = [(note.key,note.cohort,note.values,note.outcome,note.observed) for note in book]
     payload = (MODEL_NAME,feature_stamp,source)
     stamp = sha256(repr(payload).encode()).hexdigest()[:16]
     axis_metadata = tuple((f'参考轴{i+1}中位',centre) for i,centre in enumerate(centers))
-    return Fit(MODEL_NAME,feature_stamp,stamp,parameters,(*evidence,*axis_metadata,('参考域记录',len(book))))
+    return Fit(MODEL_NAME,feature_stamp,stamp,parameters,(*evidence,*axis_metadata,('参考域记录',len(book))),basis)
 
 
 def predict_one(fit, observation):
@@ -39,10 +39,12 @@ def predict_one(fit, observation):
     differences = tuple(differences)
     if not isfinite(estimated) or estimated<0 or not all(map(isfinite,differences)):
         raise ArithmeticError('距离或贡献无法比较')
+    keys, borrowed = reference_basis(fit.basis, observation.cohort)
     return Prediction(key=observation.key,cohort=observation.cohort,day=observation.day,
                       score=estimated,contributions=differences,missing=observation.missing,
                       excursions=observation.excursions,outcome=observation.outcome,observed=observation.observed,
-                      input_values=observation.input_values)
+                      input_values=observation.input_values,revision=getattr(observation,'revision',0),
+                      basis=tuple(keys),borrowed=borrowed)
 
 
 def predict(fit, observations, feature_stamp):

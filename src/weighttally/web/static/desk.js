@@ -156,6 +156,13 @@ function showQueue() {
     byId('work-rows').replaceChildren(rows.length ? rowsTable(rows,visibleOrder,{labels:order,choose:inspect}) : node('p','当前条件下没有匹配单据','empty'));
 }
 
+function revocationList() {
+    return byId('revocations').value.split('\n').map(text => text.trim()).filter(Boolean).map(text => {
+        const [key,revision] = text.split(':');
+        return revision ? {key:key.trim(),revision:Number(revision)} : {key:key.trim()};
+    });
+}
+
 function redraw(data) {
     ledger = data;
     if (focus === 'record') focus = 6;
@@ -167,6 +174,11 @@ function redraw(data) {
         result.append(node('dt',item.label),node('dd',item.value));
         return result;
     }));
+    if (data.signing_version) {
+        const version = node('div',undefined,'kpi');
+        version.append(node('dt','签发版本'),node('dd',data.signing_version));
+        byId('kpis').append(version);
+    }
     const plot = byId('plot');
     plot.replaceChildren();
     renderVisual(plot,data);
@@ -209,9 +221,12 @@ byId('scenario').addEventListener('submit',async (event) => {
     appendStatus('正在复算');
     try {
         const data = {capacity:byId('capacity').valueAsNumber,strategy:byId('mode').value};
-        const result = await requestResult('/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...currentBatch,...data})});
+        const batch = {...currentBatch};
+        const revocations = revocationList();
+        if (currentBatch && revocations.length) batch.revocations = revocations;
+        const result = await requestResult('/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...batch,...data})});
         redraw(result);
-        appendStatus('处置方案已更新');
+        appendStatus(revocations.length ? '撤证后已复算' : '处置方案已更新');
     } catch (error) {
         appendStatus(error.message,true);
     } finally {

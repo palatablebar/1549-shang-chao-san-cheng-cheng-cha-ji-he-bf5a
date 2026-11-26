@@ -5,6 +5,7 @@ from unicodedata import normalize
 
 from .contracts import FIELDS, LIMITS, WeighttallyRecord, DecodeResult, Issue, MeasureIssue
 from .forms import check_native_history
+from ..certificate.service import drop_revoked
 
 
 def number(value, field, minimum, maximum, *, integral=False):
@@ -65,7 +66,7 @@ def read_assay(document):
     return WeighttallyRecord(row_label(row,'key'),row_label(row,'cohort'),day,receipt,revision,end,grade,observed,**readings)
 
 
-def load_samples(batch, as_of):
+def load_samples(batch, as_of, revocations=()):
     if type(as_of) is not int or not 0<=as_of<=3650:
         raise ValueError('检查日不在排班日历内')
     rejected=[]
@@ -91,7 +92,12 @@ def load_samples(batch, as_of):
             selected.append(latest)
             rejected.extend(Issue(number,key,'revision','REPEATED_REVISION' if entry.revision==latest.revision else 'OLDER_REVISION')
                             for number, entry in ranked[1:])
-    return DecodeResult(tuple(sorted(selected,key=lambda rec:(rec.day,rec.key))),tuple(sorted(rejected,key=lambda err:err.source_row)),tally)
+    # Withdrawn samples leave the register before any window assignment, so
+    # they never reach feature fitting, training or calibration.
+    retained, revoked = drop_revoked(selected, revocations)
+    return DecodeResult(tuple(sorted(retained,key=lambda rec:(rec.day,rec.key))),
+                        tuple(sorted(rejected,key=lambda err:err.source_row)),tally,
+                        tuple(sorted(revoked,key=lambda rec:(rec.day,rec.key))))
 
 
 def profile_intake(batch):

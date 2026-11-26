@@ -2,6 +2,8 @@ from collections import defaultdict
 from math import expm1
 from statistics import median
 
+CHAIN = '__chain__'
+
 
 def robust_reference(vectors):
     columns = tuple(zip(*vectors, strict=True))
@@ -15,11 +17,30 @@ def fit_kernel(rows):
     if len(known) < 8:
         known = tuple(rows)
     location = defaultdict(list)
+    provenance = defaultdict(list)
     for item in known:
         location[item.cohort].append(item.values)
+        provenance[item.cohort].append((item.key, getattr(item, 'revision', 0)))
     overall = robust_reference(tuple(item.values for item in known))
     calibrated = tuple((name, robust_reference(vectors)) for name, vectors in sorted(location.items()) if len(vectors) >= 10)
-    return (overall, calibrated), (('组内标定台', len(calibrated)), ('正常基线票', len(known)))
+    local = dict(calibrated)
+    basis = ((CHAIN, tuple((item.key, getattr(item, 'revision', 0)) for item in known)),) + tuple((name, tuple(provenance[name])) for name in sorted(local))
+    return (overall, calibrated), basis, (('组内标定台', len(calibrated)), ('正常基线票', len(known)))
+
+
+def reference_basis(basis, cohort):
+    """Return (sample keys used, borrowed_from_other_zone).
+
+    A zone with its own calibration uses only its local samples.  Otherwise the
+    kernel falls back to the chain reference built from every zone, which means
+    the ticket is borrowing other zones' samples.
+    """
+    mapping = dict(basis)
+    chain = mapping.get(CHAIN, ())
+    local = mapping.get(cohort)
+    if local is not None:
+        return tuple(local), False
+    return tuple(chain), True
 
 
 def score_kernel(references, sample):

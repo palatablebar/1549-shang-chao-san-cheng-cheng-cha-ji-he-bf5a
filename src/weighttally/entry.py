@@ -22,9 +22,18 @@ def validate_parameters(capacity, strategy):
     return capacity, strategy
 
 
+def _parse_revocation(text):
+    key, _, revision = text.partition(':')
+    if not key:
+        raise ValueError('撤证单号不能为空')
+    if revision:
+        return {'key': key, 'revision': int(revision)}
+    return {'key': key}
+
+
 @lru_cache(maxsize=8)
-def sample(capacity=12, strategy='balanced'):
-    return preview(capacity, strategy)
+def sample(capacity=12, strategy='balanced', revocations=()):
+    return preview(capacity, strategy, revocations)
 
 
 @app.get('/')
@@ -46,18 +55,21 @@ def overview():
 def run_case():
     try:
         posted = request.get_json()
-        if not isinstance(posted, dict) or posted.keys() - {'capacity', 'strategy', 'records', 'as_of'}:
+        if not isinstance(posted, dict) or posted.keys() - {'capacity', 'strategy', 'records', 'as_of', 'revocations', 'prior'}:
             raise ValueError('请求字段无效')
         mode = posted.get('strategy', 'balanced')
         capacity, strategy = validate_parameters(posted.get('capacity', 12), mode)
+        revocations = posted.get('revocations', ())
+        prior = posted.get('prior')
         if 'records' not in posted:
-            if 'as_of' in posted:
-                raise ValueError('导入截止日需要同时提交 records')
+            if 'as_of' in posted or 'revocations' in posted or 'prior' in posted:
+                raise ValueError('导入截止日、撤证清单或旧版台账需要同时提交 records')
             return jsonify(sample(capacity, strategy))
         as_of = posted.get('as_of', 96)
         if type(as_of) is not int or not 91 <= as_of <= 3650:
             raise ValueError('截止日须在第 91 日后')
-        return jsonify(execute(posted['records'], capacity, strategy, as_of=as_of))
+        return jsonify(execute(posted['records'], capacity, strategy, as_of=as_of,
+                               revocations=revocations, prior=prior))
     except (BadRequest, UnsupportedMediaType):
         return jsonify(code='INVALID_JSON', message='请提交 JSON 对象'), 400
     except ValueError as issue:
@@ -74,9 +86,10 @@ def stage_detail(stage):
         if not re.fullmatch(r'[0-9]{1,2}', raw):
             raise ValueError('额度应是 1 到 60 的整数')
         capacity, strategy = validate_parameters(int(raw), request.args.get('strategy', 'balanced'))
+        revocations = [text for text in request.args.getlist('revocations') if text.strip()]
+        result = sample(capacity, strategy, tuple(revocations))
     except ValueError as issue:
         return jsonify(code='INVALID_BATCH', message=str(issue)), 422
-    result = sample(capacity, strategy)
     return jsonify(run_id=result['run_id'], **result['sections'][mapping[stage]])
 
 
@@ -92,6 +105,9 @@ def main():
     runner.add_argument('--capacity', type=int, default=12)
     runner.add_argument('--strategy', choices=('balanced', 'focus'), default='balanced')
     runner.add_argument('--input', type=Path)
+    runner.add_argument('--revoke', action='append', default=[], metavar='单号[:版次]',
+                        help='撤证单号，可重复；可加 单号:版次')
+    runner.add_argument('--prior', type=Path, help='旧版签发台账 JSON，用于重算失败后恢复')
     runner.add_argument('--output', type=Path)
     server = commands.add_parser('serve', help='打开本地工作台')
     server.add_argument('--port', type=int, default=8000)
@@ -103,9 +119,14 @@ def main():
         return
     try:
         capacity, strategy = validate_parameters(args.capacity, args.strategy)
+        revocations = [_parse_revocation(text) for text in args.revoke]
+        prior = json.loads(args.prior.read_text(encoding='utf-8')) if args.prior else None
         if args.input:
             custom = open_fixture(args.input)
-            result = execute(custom['records'], capacity, strategy, as_of=custom.get('as_of', 96))
+            result = execute(custom['records'], capacity, strategy, as_of=custom.get('as_of', 96),
+                             revocations=revocations, prior=prior)
+        elif revocations or prior:
+            raise ValueError('撤证清单或旧版台账需要同时提交 --input')
         else:
             result = sample(capacity, strategy)
     except (ValueError, OSError) as issue:

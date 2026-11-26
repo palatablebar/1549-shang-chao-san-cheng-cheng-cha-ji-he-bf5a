@@ -16,6 +16,7 @@ AI/ML · 传统ML · 中型
 | M6 | 秤台分组 | 差异定位和外推审查 | `src/weighttally/store_mix/service.py` | `tests/test_store_mix.py` |
 | M7 | 复秤分派 | 硬规则与额度分配 | `src/weighttally/bench_reweigh/service.py` | `tests/test_bench_reweigh.py` |
 | M8 | 称差结算 | 单据及额度证据 | `src/weighttally/weigh_journal/service.py` | `tests/test_weigh_journal.py` |
+| M9 | 撤证签发 | 撤证剔除、版本一致与恢复 | `src/weighttally/certificate/service.py` | `tests/test_certificate.py` |
 
 ## 深度登记
 
@@ -30,3 +31,8 @@ AI/ML · 传统ML · 中型
 | TRAP-44 | 校准样本不足 | 分派前转人工判读并保留原因 | `src/weighttally/basket_backtest/service.py` | `tests/test_basket_backtest.py::test_empty_calibration_requires_review` |
 | TRAP-53 | 单条推断与混批 | 复用冻结参数，各条估计完全一致 | `src/weighttally/tare_deviation/service.py` | `tests/test_tare_deviation.py::test_input_batch_invariance` |
 | TRAP-54 | 特征版本与模型不配对 | 拒绝继续推断并要求重拟合 | `src/weighttally/tare_deviation/service.py` | `tests/test_tare_deviation.py::test_mismatched_model_input_version_fails` |
+| TRAP-61 | 撤证样本仍在训练或校准 | 入站后即剔除，拟合、训练、校准都不再看到 | `src/weighttally/scale_slips/service.py` | `tests/test_certificate.py::test_revoked_sample_leaves_fitting` |
+| TRAP-62 | 旧预测引用过撤证样本 | 立即失效并列入受影响清单（含跨区借用） | `src/weighttally/certificate/service.py` | `tests/test_certificate.py::test_borrowed_basis_is_invalidated` |
+| TRAP-63 | 分数、区间、签发依据版本不一致 | 拒绝签发，缺同版区间转人工且不占工位 | `src/weighttally/certificate/contracts.py` | `tests/test_certificate.py::test_signing_requires_one_version` |
+| TRAP-64 | 同一撤证重复提交 | 按重试处理，重算失败恢复不重复占工位 | `src/weighttally/certificate/service.py` | `tests/test_certificate.py::test_revocation_retry_is_idempotent` |
+| TRAP-65 | 重算失败后受影响票重新签发 | 恢复时丢弃并永久拦下，只恢复未触动的票 | `src/weighttally/certificate/service.py` | `tests/test_certificate.py::test_restore_drops_affected_and_keeps_usable` |

@@ -11,6 +11,8 @@ from .store_mix import service as monitor_service
 from .bench_reweigh import service as dispatch_service
 from .weigh_journal import service as audit_service
 from .tare_versions import contracts as window_contract
+from .certificate import service as certificate_service
+from .certificate.contracts import signing_version, SigningLedger
 
 PRESET = Path(__file__).resolve().parents[2] / 'sample_data' / 'scale_slips_sample.json'
 MODULES = (('scale_slips', '称重签'),
@@ -63,8 +65,11 @@ def rows_for(plan, scored, vectors):
             driver = ' · '.join(f'{amount:+.2f}' for amount in point.contributions)
         interval = ('–' if job.lower is None else f'{job.lower:.2f}–{job.upper:.2f}')
         order.append({'key': job.key, 'zone': job.cohort, 'estimate': job.estimate, 'interval': interval,
+                      'lower': job.lower, 'upper': job.upper,
                       'state': job.state, 'cost': job.cost, 'reason': job.reason, 'evidence': job.summary,
                       'drivers': driver, 'missing': len(point.missing), 'hits': list(job.rule_hits),
+                      'basis': [f'{key}@{revision}' for key, revision in point.basis],
+                      'borrowed': point.borrowed,
                       'measurements': dict(zip(('ticket_g', 'actual_g', 'tare_g', 'temp_c', 'bins', 'return_g'), point.input_values, strict=True)),
                       'unmeasured': list(point.missing), 'operations': feature_service.business_factors(vectors[job.key])})
     return order
@@ -82,22 +87,24 @@ def replay_metrics(report):
 
 
 class ShiftDossier:
-    def __init__(self, request, as_of):
+    def __init__(self, request, as_of, revocations=()):
         self.raw_forms = request
+        self.revocations = tuple(revocations)
         self.calendar = replace(window_contract.WindowRule.standard(allow_censor=False),as_of=as_of)
-        self.accepted = intake_service.load_samples(request,as_of)
+        self.accepted = intake_service.load_samples(request,as_of,self.revocations)
         self.history = cohort_service.build_windows(self.accepted.entries,self.calendar)
         cohort_service.model_inputs(self.history)
         self.feature_stamp = feature_service.fit_features(self.history.train)
         self.prepared = feature_service.transform_windows(self.history,self.feature_stamp)
         self.forecaster = model_service.fit_model(self.prepared.train,self.feature_stamp.fingerprint)
+        self.version = None
 
-    def grading(self):
+    def grading(self, version=''):
         predictions = {}
         for name, points in self.prepared.segments():
             if name != 'train':
                 predictions[name] = model_service.predict(self.forecaster,points,self.feature_stamp.fingerprint)
-        checked = calibration_service.prepare_verification(predictions['calibration'])
+        checked = calibration_service.prepare_verification(predictions['calibration'],version=version)
         return checked, predictions
 
     def verification(self, observed, calibration):
@@ -108,19 +115,49 @@ class ShiftDossier:
         detection = monitor_service.scan_current(baseline,prepared.live,self.feature_stamp.fingerprint)
         return holdout, assignment, detection
 
+    def calibrate(self):
+        """Fit features, model and calibration under a single signing version.
+
+        The calibration stamp is the admitted calibration window, so revoking a
+        sample changes the version and every prior prediction becomes obsolete.
+        """
+        version = signing_version(self.feature_stamp.fingerprint, self.forecaster.fingerprint,
+                                  certificate_service.revocation_stamp(self.revocations)
+                                  + ':' + str(len(self.history.calibration)))
+        self.version = version
+        fitted_calibration, estimates = self.grading(version)
+        return fitted_calibration, estimates
+
     def seal(self, plan, mode):
         return audit_service.close_batch(self.raw_forms,self.accepted,self.history,plan,self.feature_stamp.fingerprint,self.forecaster.name,mode)
 
 
-def execute(documents, capacity=12, mode='balanced', *, as_of=96):
+def _as_ledger(prior):
+    if prior is None or isinstance(prior, SigningLedger):
+        return prior
+    if isinstance(prior, dict) and 'sign_ledger' in prior:
+        prior = prior['sign_ledger']
+    return SigningLedger.from_evidence(prior)
+
+
+def execute(documents, capacity=12, mode='balanced', *, as_of=96, revocations=(), prior=None):
     if type(as_of) is not int or as_of not in range(91,3651):
         raise ValueError('截至工日超出当前排班表')
     if not isinstance(documents,(tuple,list)) or not 1<=len(documents)<=2500:
         raise ValueError('需要 1 至 2500 份可识别单据')
-    dossier = ShiftDossier(documents,as_of)
-    fitted_calibration, estimates = dossier.grading()
+    withdrawn = certificate_service.read_revocations(revocations)
+    prior_ledger = _as_ledger(prior)
+    # Tickets whose old prediction used a withdrawn sample are permanently
+    # barred from re-signing, even though a fresh recompute no longer sees the
+    # withdrawn sample and would otherwise look clean.
+    barred = set(prior_ledger.blocked) if prior_ledger else set()
+    if prior_ledger:
+        barred |= set(certificate_service.invalidate(prior_ledger, withdrawn))
+    dossier = ShiftDossier(documents,as_of,withdrawn)
+    fitted_calibration, estimates = dossier.calibrate()
+    version = dossier.version
     evaluated, checked_live, drift = dossier.verification(estimates,fitted_calibration)
-    allocation = dispatch_service.plan_jobs(checked_live,drift.domain,capacity,mode)
+    allocation = dispatch_service.plan_jobs(checked_live,drift.domain,capacity,mode,barred)
     closed = dossier.seal(allocation,mode)
     intake,windows,state,features,kernel = dossier.accepted,dossier.history,dossier.feature_stamp,dossier.prepared,dossier.forecaster
     scored = estimates['live']
@@ -169,8 +206,31 @@ def execute(documents, capacity=12, mode='balanced', *, as_of=96):
         row['joint_experiments'] = feature_service.render_joint_experiments(current,state,estimate)
     details[7]['records'].extend(audit_service.site_checklist(row_list))
     details[7]['records'].extend(audit_service.intervention_summary(row_list))
+    ledger = certificate_service.sign_ledger(closed.stamp, version, capacity, withdrawn,
+                                             allocation.jobs, scored, barred)
+    # A prior ledger, when supplied, is the reference for which old predictions
+    # die: the fresh recompute no longer sees withdrawn samples, so it cannot
+    # report the previous tickets on its own.
+    affected = certificate_service.invalidate(prior_ledger, withdrawn) if prior_ledger else ()
+    sign_rows = certificate_service.version_rows(ledger.tickets)
+    sign_prefix = [{'核对项': '签发版本', '取值': version},
+                   {'核对项': '撤证张数', '取值': len(withdrawn)},
+                   {'核对项': '已签发', '取值': sum(1 for ticket in ledger.tickets if ticket.signed)},
+                   {'核对项': '工位结余', '取值': ledger.balance()},
+                   {'核对项': '受撤证影响', '取值': len(affected)},
+                   {'核对项': '禁止重签', '取值': len(ledger.blocked)}]
+    details[7]['records'].extend(sign_prefix)
+    details[7]['records'].extend({'撤证单号': record.key, '版次': record.revision,
+                                  '测量工日': record.day, '作业区': record.cohort} for record in intake.revoked)
+    details[7]['records'].extend(sign_rows)
+    details[7]['summary'] += f' · 签发版本 {version} · 撤证 {len(withdrawn)} 张 · 同版核对 {len(sign_rows)} 条'
+    details[7]['signing_version'] = version
+    details[7]['revoked'] = [item.machine() for item in withdrawn]
+    details[7]['affected_by_revocation'] = list(affected)
     overview_report = {'capacity' : capacity, 'mode': mode, 'as_of': as_of, 'sample_hash': closed.batch_hash,
               'policy_hash': closed.policy_hash, 'feature_stamp': state.fingerprint,
+              'signing_version': version, 'revoked': [item.machine() for item in withdrawn],
+              'sign_ledger': ledger.evidence(), 'affected_by_revocation': list(affected),
               'model': kernel.name, 'run_id': closed.stamp, 'object_name': DISPLAY['object_name'],
               'unit': DISPLAY['unit'], 'sections': details, 'flow_counts': list(states.items()),
               'measures': {'ticket_g': ('标签重量', 'g'),
@@ -182,6 +242,17 @@ def execute(documents, capacity=12, mode='balanced', *, as_of=96):
     return overview_report
 
 
-def preview(capacity=12, mode='balanced'):
+def preview(capacity=12, mode='balanced', revocations=()):
     fixture = open_fixture()
-    return execute(fixture['records'], capacity, mode, as_of=fixture['as_of'])
+    return execute(fixture['records'], capacity, mode, as_of=fixture['as_of'], revocations=revocations)
+
+
+def recover(prior_ledger, revocations, blocked=()):
+    """Restore still-usable tickets when a recompute has failed.
+
+    ``prior_ledger`` is a previously emitted ``SigningLedger``.  Tickets touched
+    by the withdrawal (or already barred) are dropped and stay barred; every
+    other ticket is carried forward unchanged.  Retrying the same withdrawal is
+    idempotent, so no station is occupied twice.
+    """
+    return certificate_service.restore(prior_ledger, certificate_service.read_revocations(revocations), blocked)

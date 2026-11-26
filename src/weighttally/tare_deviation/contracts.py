@@ -12,6 +12,7 @@ class Fit:
     fingerprint: str
     parameters: Any
     evidence: tuple[tuple[str, float | int], ...]
+    basis: tuple[tuple[str, tuple[tuple[str, int], ...]], ...] = ()
 
     def __post_init__(self):
         if not self.feature or not self.fingerprint:
@@ -32,7 +33,12 @@ class Prediction:
     outcome: float | None
     observed: bool
     input_values: tuple[float, ...]
+    revision: int = 0
+    basis: tuple[tuple[str, int], ...] = ()
+    borrowed: bool = False
 
     def evidence(self):
         return {'单号': self.key, '分组': self.cohort, '工作日': self.day, '估计': self.score,
-                '贡献': self.contributions, '缺测': self.missing, '偏离': self.excursions}
+                '贡献': self.contributions, '缺测': self.missing, '偏离': self.excursions,
+                '引用样本': [f'{key}@{revision}' for key, revision in self.basis],
+                '借用别区样本': self.borrowed}

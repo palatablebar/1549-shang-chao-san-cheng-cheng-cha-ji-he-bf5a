@@ -23,6 +23,8 @@
       <summary>数据批次</summary>
       <label for="batch-file">导入 JSON 单据</label>
       <input type="file" id="batch-file" accept="application/json,.json" aria-label="导入 JSON 单据">
+      <label for="revocations">撤证单号</label>
+      <textarea id="revocations" rows="2" placeholder="每行一个单号，可写 单号:版次" aria-label="撤证单号"></textarea>
       <button type="button" class="ghost" id="restore" hidden>恢复样例</button>
     </details>
   </aside>

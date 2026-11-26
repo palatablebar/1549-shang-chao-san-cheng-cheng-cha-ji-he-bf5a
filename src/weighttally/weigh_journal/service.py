@@ -40,10 +40,11 @@ def check_flow(intake, windows, dispatched):
     partitioned = sum(len(items) for _, items in windows.partitions())
     if partitioned + len(windows.excluded) != len(intake.entries):
         raise ArithmeticError('入站与分窗记录无法对齐')
-    if partitioned + len(windows.excluded) + len(intake.issues) != intake.source_rows:
+    if partitioned + len(windows.excluded) + len(intake.issues) + len(intake.revoked) != intake.source_rows:
         raise ArithmeticError('原始单数与分窗单数无法对齐')
     return LedgerCheck(intake.source_rows, len(intake.issues), len(windows.excluded), len(windows.live),
-                       dispatched.capacity, consumed, dispatched.balance, tuple(sorted(counts.items())))
+                       dispatched.capacity, consumed, dispatched.balance, tuple(sorted(counts.items())),
+                       len(intake.revoked))
 
 
 def close_batch(dataset, intake, windows, dispatched, feature_id, model_kind, mode):
@@ -68,7 +69,8 @@ def compare(before, after):
 def reconciliation_evidence(receipt):
     ledger = receipt.totals
     rows = [{'核对项': '原始记录', '数量': ledger.raw}, {'核对项': '入站隔离', '数量': ledger.isolated},
-            {'核对项': '窗口隔离', '数量': ledger.mature_excluded}, {'核对项': '当班对象', '数量': ledger.scored},
+            {'核对项': '窗口隔离', '数量': ledger.mature_excluded}, {'核对项': '撤证样本', '数量': ledger.revoked},
+            {'核对项': '当班对象', '数量': ledger.scored},
             {'核对项': '已用额度', '数量': ledger.resource_used}, {'核对项': '额度结余', '数量': ledger.balance}]
     rows.extend({'核对项': state, '数量': count} for state, count in ledger.states)
     return rows

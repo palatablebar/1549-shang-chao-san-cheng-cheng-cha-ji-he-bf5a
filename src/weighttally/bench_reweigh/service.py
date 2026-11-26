@@ -41,7 +41,7 @@ def confidence_weight(estimate, cutoff):
     return bounded / (1 + bounded)
 
 
-def recommend(assessment, attention, policy):
+def recommend(assessment, attention, policy, barred=frozenset()):
     raw = assessment.raw
     data = measures(raw.input_values)
     estimate = assessment.estimate
@@ -54,10 +54,19 @@ def recommend(assessment, attention, policy):
         state = '暂停'
         reason = domain_codes[0].rule_id
         summary = domain_codes[0].meaning
-    elif raw.key in attention or assessment.uncertain:
+    elif raw.key in barred:
         state = '人工判读'
-        reason = 'OUT_OF_REFERENCE' if raw.key in attention else 'INSUFFICIENT_CALIBRATION'
+        reason = 'REVOCATION_BLOCKED'
+        summary = '受撤证影响，旧预测失效，不能重新签发，需人工复核'
+    elif raw.key in attention:
+        state = '人工判读'
+        reason = 'OUT_OF_REFERENCE'
         summary = '分布偏移或校准量不足，需核对原始单据'
+    elif assessment.uncertain:
+        interval_missing = not assessment.interval_version
+        state = '人工判读'
+        reason = 'MISSING_INTERVAL' if interval_missing else 'INSUFFICIENT_CALIBRATION'
+        summary = '缺少同版校准区间，不占工位，转人工判读' if interval_missing else '校准量不足，需核对原始单据'
     elif domain_codes or estimate >= policy.trigger:
         state = '候选'
         reason = domain_codes[0].rule_id if domain_codes else 'ABOVE_TRIGGER'
@@ -67,13 +76,14 @@ def recommend(assessment, attention, policy):
         reason = 'BELOW_TRIGGER'
         summary = '保留记录并等待下一次巡查'
     return Job(raw.key, raw.cohort, round(estimate, 4), assessment.lower, assessment.upper, cost,
-               state, reason, summary, round(level, 5), tuple(item.rule_id for item in domain_codes))
+               state, reason, summary, round(level, 5), tuple(item.rule_id for item in domain_codes),
+               assessment.interval_version)
 
 
-def allocate(assessments, attention, policy):
+def allocate(assessments, attention, policy, barred=frozenset()):
     indexed = {}
     for document in assessments:
-        work = recommend(document,attention,policy)
+        work = recommend(document,attention,policy,barred)
         if work.key in indexed:
             raise ValueError('待裁决单重复登记')
         indexed[work.key] = WorkOrder(work,document)
@@ -113,8 +123,8 @@ def allocate(assessments, attention, policy):
     return Plan(handoff,policy.capacity,slots,tuple(sorted(spent.items())))
 
 
-def plan_jobs(assessments, attention, capacity, mode='balanced'):
-    return allocate(assessments, frozenset(attention), Policy.select(capacity, mode))
+def plan_jobs(assessments, attention, capacity, mode='balanced', barred=frozenset()):
+    return allocate(assessments, frozenset(attention), Policy.select(capacity, mode), frozenset(barred))
 
 
 def action_evidence(plan):

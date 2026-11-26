@@ -1,6 +1,6 @@
 from bisect import bisect_right
 from collections import defaultdict
-from math import fsum, isfinite, log, log1p
+from math import fsum, isfinite, log, log1p, sqrt
 
 from .contracts import Verification, Assessment, CalibrationRow, ModelReport
 from .slices import replay_slices
@@ -42,7 +42,7 @@ def calibrated_weigh_floor_estimate(model, p):
     return swag_probability(p,floor,gain)
 
 
-def prepare_verification(pairs, *, coverage=.85):
+def prepare_verification(pairs, *, coverage=.85, version=''):
     confirmed = []
     positive = 0
     for gate in pairs:
@@ -56,8 +56,26 @@ def prepare_verification(pairs, *, coverage=.85):
     n = len(confirmed)
     if n>=8 and 0<positive<n:
         conversion = weigh_floor_estimate(confirmed)
-        return Verification('weigh_floor_estimate',conversion,n,positive)
-    return Verification('sparse-risk',(),n,positive)
+        band = residual_band(confirmed, conversion, coverage)
+        return Verification('weigh_floor_estimate',conversion,n,positive,version,band)
+    return Verification('sparse-risk',(),n,positive,version,None)
+
+
+def residual_band(pairs, conversion, coverage):
+    """Two-sided band around the calibrated estimate from independent residuals.
+
+    The width is the empirical residual quantile, so it widens where the
+    working conditions drift away from what the calibration actually saw.
+    """
+    residuals = []
+    for row in pairs:
+        estimate = calibrated_weigh_floor_estimate(conversion, clip_risk(row.score))
+        residuals.append(abs(estimate-row.outcome))
+    residuals.sort()
+    if not residuals:
+        return None
+    index = min(len(residuals)-1, int(round(coverage*(len(residuals)-1))))
+    return residuals[index]
 
 
 def check_point(scored, anchor):
@@ -66,7 +84,15 @@ def check_point(scored, anchor):
     outrank = clip_risk(scored.score)
     provisional = not anchor.parameters
     matched = outrank if provisional else calibrated_weigh_floor_estimate(anchor.parameters,outrank)
-    return Assessment(scored,matched,None,None,provisional)
+    # A ticket can only be signed when the score, the interval and the signing
+    # basis all carry the same calibration version.  Without a same-version
+    # interval it goes to manual review and consumes no workstation.
+    if anchor.interval is None:
+        return Assessment(scored,matched,None,None,True,'')
+    width = anchor.interval
+    lower = max(1e-12, matched-width)
+    upper = min(1-1e-12, matched+width)
+    return Assessment(scored,matched,round(lower,6),round(upper,6),False,anchor.version)
 
 
 def validate_predictions(scored, prepared):

@@ -55,3 +55,4 @@ class DecodeResult:
     entries: tuple[WeighttallyRecord, ...]
     issues: tuple[Issue, ...]
     source_rows: int
+    revoked: tuple[WeighttallyRecord, ...] = ()
